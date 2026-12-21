@@ -8,7 +8,11 @@ for extracurricular activities at Mergington High School.
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
+from fastapi import Header
+from pydantic import BaseModel
+import json
 import os
+import secrets
 from pathlib import Path
 
 app = FastAPI(title="Mergington High School API",
@@ -18,6 +22,26 @@ app = FastAPI(title="Mergington High School API",
 current_dir = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=os.path.join(Path(__file__).parent,
           "static")), name="static")
+
+teachers_path = Path(__file__).parent / "teachers.json"
+with teachers_path.open(encoding="utf-8") as teachers_file:
+    teachers = {
+        teacher["username"]: teacher["password"]
+        for teacher in json.load(teachers_file)["teachers"]
+    }
+
+admin_sessions = set()
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+def require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")):
+    if x_admin_token not in admin_sessions:
+        raise HTTPException(status_code=401, detail="Admin login required")
+    return x_admin_token
 
 # In-memory activity database
 activities = {
@@ -88,9 +112,30 @@ def get_activities():
     return activities
 
 
+@app.post("/login")
+def login(credentials: LoginRequest):
+    if credentials.password != teachers.get(credentials.username):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    token = secrets.token_urlsafe(32)
+    admin_sessions.add(token)
+    return {"token": token}
+
+
+@app.post("/logout")
+def logout(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")):
+    admin_sessions.discard(x_admin_token)
+    return {"message": "Logged out"}
+
+
 @app.post("/activities/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str):
+def signup_for_activity(
+    activity_name: str,
+    email: str,
+    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+):
     """Sign up a student for an activity"""
+    require_admin(x_admin_token)
     # Validate activity exists
     if activity_name not in activities:
         raise HTTPException(status_code=404, detail="Activity not found")
@@ -111,8 +156,13 @@ def signup_for_activity(activity_name: str, email: str):
 
 
 @app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
+def unregister_from_activity(
+    activity_name: str,
+    email: str,
+    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+):
     """Unregister a student from an activity"""
+    require_admin(x_admin_token)
     # Validate activity exists
     if activity_name not in activities:
         raise HTTPException(status_code=404, detail="Activity not found")
